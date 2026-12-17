@@ -29,6 +29,7 @@
 | Overclock de CPU acima do padrão | quase nenhum ganho para muito mais potência |
 | Volta ao Proxmox depois de testar por USB | as entradas do SSD ficaram `Disabled` na prioridade de disco: ver `.claude/skills/retomar-pve` |
 | Perfil salvo na BIOS | guarda também ordem de boot e vídeo; carregá-lo desfaz ajustes feitos depois |
+| Passthrough de GPU falha com "1:1 mapping" | o reset de fábrica põe a proteção DMA em `Auto`; com as duas opções em `Disabled` voltou a funcionar |
 
 ## Economia de tokens
 A tela é lida por OCR local; imagem só no resumo do F10 e quando o script não entende. Esperas longas rodam num comando

@@ -18,7 +18,10 @@ Feito e conferido em 17/12/2026 (BIOS 1.A93, RTX 3090 no PCI_E1, 4 HDs SATA, NVM
    - `#2` = **UEFI OS (M2_1 : WD_BLACK SN770 500GB)**
    - Os dois em Disabled = a maquina salva, reinicia e **volta para a BIOS**.
 5. **PCIe:** `PCI_E1 Lanes Configuration` = **Auto** (= x16; `x8+x8` divide o slot).
-6. F10: ler o resumo e confirmar. Tire o pendrive.
+6. **Protecao DMA** (Ctrl+F `DMA`): `Pre-boot DMA Protection` = **Disabled** e `Kernel DMA Protection Indicator` = **Disabled**.
+   Em Auto, nesta maquina, o passthrough da GPU falhou (`rejecting configuring the device without a 1:1 mapping`).
+   O reset de fabrica volta para Auto. Desligar reduz a protecao contra dispositivo malicioso durante o boot.
+7. F10: ler o resumo e confirmar. Tire o pendrive.
 
 ## Conferir depois de subir
 ```bash
