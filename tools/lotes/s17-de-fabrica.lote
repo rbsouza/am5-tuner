@@ -1,0 +1,33 @@
+# s17-final a partir do padrao de fabrica (BIOS 1.A93 depois de Clear CMOS). Proposta: runs/s17-final/proposta.json.
+# Sequencia e contagens usadas em 13/12/2026 (F10 conferido: runs/s17-final/f10-*.jpg). Contagens valem SO a partir
+# da fabrica: o popup abre no valor atual. Para s15 troque tREFI por 65535; para s18, 50000 (registre antes no propose).
+# Fora deste lote (mouse, ver msi-mapa): ventoinha da CPU fixa e ordem de boot pelo pendrive (autorizada pelo humano).
+lista "EXPO" down                      # Disabled -> Enabled (Profile 1)
+lista "High-Efficiency Mode" down      # Auto -> Enabled (faz surgir o Preset)
+lista "Memory Timing Preset" down*3    # Auto -> Balance
+lista "DRAM Speed" down*18             # Auto -> 6200 (6400 = down*19)
+lista "FCLK Frequency" up*20           # Auto -> 2200 (lista circular; 2133 = down*49)
+lista "UCLK DIV1 MODE" down            # Auto -> UCLK=MEMCLK
+lista "CPU NB/SoC Voltage" down*2      # Auto -> Override Mode
+num "Override CPU NB/SoC Voltage" 1.250
+num tRFC1 1270
+num tRFC2 681
+num tRFCSB 588
+num tREFI 32767
+num tRTP 10
+num tRRDL 6
+num tFAW 16
+num tRDRDSCL 6
+num tRDRDSD 6
+num "DRAM Voltage" 1.400
+num "DRAM VDDQ Voltage" 1.400
+num "CPU VDDIO Voltage" 1.400          # VDDIO Ctrl vira Separate sozinho
+lista "Restore after AC Power Loss" down   # Power off -> Power On
+lista "SR-IOV Support" down                # Disabled -> Enabled
+lista "IOMMU" down*2                       # Compatible Mode -> Enabled
+lista "PCIe ARI Support" down*2            # Auto -> Enabled
+lista "PCIe ARI Enumeration" down*2        # Auto -> Enabled
+lista "Power Supply Idle Control" down*2   # Auto -> Typical Current Idle
+lista "BankSwapMode" down*2                # Auto -> Swap CPU
+lista "Address Hash Bank" down             # Auto -> Disabled
+lista "Address Hash CS" down               # Auto -> Disabled

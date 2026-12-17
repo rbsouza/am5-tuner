@@ -1,0 +1,348 @@
+{
+ "_": "LISTA DE PERMISSAO: opcao fora daqui = proibida (am5 propose recusa). Unidades do mapa: mV, MT/s, MHz, clocks. 'auto' sempre aceito salvo auto=false. So o humano altera este arquivo.",
+ "perm": {
+  "Restore after AC Power Loss": {
+   "val": [
+    "Power On"
+   ]
+  },
+  "SR-IOV Support": {
+   "val": [
+    "Enabled"
+   ]
+  },
+  "IOMMU": {
+   "val": [
+    "Enabled"
+   ]
+  },
+  "PCIe ARI Support": {
+   "val": [
+    "Enabled"
+   ]
+  },
+  "PCIe ARI Enumeration": {
+   "val": [
+    "Enabled",
+    "Enable"
+   ]
+  },
+  "Power Supply Idle Control": {
+   "val": [
+    "Typical Current Idle"
+   ]
+  },
+  "SoC/Uncore OC Mode": {
+   "val": [
+    "Enabled"
+   ]
+  },
+  "AMD EXPO": {
+   "val": [
+    "Disabled",
+    "Profile 1"
+   ]
+  },
+  "DRAM Speed": {
+   "min": 5600,
+   "max": 6400
+  },
+  "UCLK DIV1 MODE": {
+   "val": [
+    "UCLK=MEMCLK"
+   ]
+  },
+  "FCLK Frequency": {
+   "min": 2000,
+   "max": 2200
+  },
+  "CPU NB/SoC Voltage": {
+   "min": 1100,
+   "max": 1300,
+   "auto": false
+  },
+  "DRAM Voltage": {
+   "min": 1350,
+   "max": 1400
+  },
+  "DRAM VDDQ Voltage": {
+   "min": 1350,
+   "max": 1400
+  },
+  "CPU VDDIO Voltage": {
+   "min": 1350,
+   "max": 1400
+  },
+  "Global VDDG CCD Voltage": {
+   "min": 900,
+   "max": 1000
+  },
+  "Global VDDG IOD Voltage": {
+   "min": 900,
+   "max": 1000
+  },
+  "High-Efficiency Mode": {
+   "val": [
+    "Enabled"
+   ]
+  },
+  "Memory Timing Preset": {
+   "val": [
+    "Relax",
+    "Balance",
+    "Tighter",
+    "Tightest"
+   ]
+  },
+  "tREFI": {
+   "min": 11000,
+   "max": 65535
+  },
+  "tRFC1": {
+   "min": 1228,
+   "max": 1600
+  },
+  "tRFC2": {
+   "min": 659,
+   "max": 900
+  },
+  "tRFCSB": {
+   "min": 569,
+   "max": 800
+  },
+  "tRDRDSCL": {
+   "min": 4,
+   "max": 16
+  },
+  "tWRWRSCL": {
+   "min": 4,
+   "max": 24
+  },
+  "tFAW": {
+   "min": 16,
+   "max": 64
+  },
+  "tRRDS": {
+   "min": 4,
+   "max": 12
+  },
+  "tRRDL": {
+   "min": 4,
+   "max": 20
+  },
+  "tRTP": {
+   "min": 8,
+   "max": 30
+  },
+  "tWR": {
+   "min": 48,
+   "max": 108
+  },
+  "tWTRS": {
+   "min": 2,
+   "max": 12
+  },
+  "tWTRL": {
+   "min": 12,
+   "max": 40
+  },
+  "tCL": {
+   "min": 34,
+   "max": 46
+  },
+  "tRCD": {
+   "min": 44,
+   "max": 52
+  },
+  "tRP": {
+   "min": 44,
+   "max": 52
+  },
+  "tRAS": {
+   "min": 64,
+   "max": 126
+  },
+  "tRC": {
+   "min": 108,
+   "max": 180
+  },
+  "tRDRDSD": {
+   "min": 4,
+   "max": 12
+  },
+  "tCCD_L": {
+   "min": 14,
+   "max": 20
+  },
+  "tRDWR": {
+   "min": 12,
+   "max": 28
+  },
+  "tWRRD": {
+   "min": 1,
+   "max": 12
+  },
+  "Address Hash Bank": {
+   "val": [
+    "Enabled",
+    "Disabled"
+   ]
+  },
+  "Address Hash CS": {
+   "val": [
+    "Enabled",
+    "Disabled"
+   ]
+  },
+  "BankSwapMode": {
+   "val": [
+    "Disabled",
+    "Swap CPU",
+    "Swap APU"
+   ]
+  },
+  "Gear Down Mode": {
+   "val": [
+    "Enabled",
+    "Disabled"
+   ]
+  },
+  "Power Down Enable": {
+   "val": [
+    "Disabled"
+   ]
+  },
+  "Memory Context Restore": {
+   "val": [
+    "Disabled"
+   ]
+  },
+  "Latency Killer": {
+   "val": [
+    "Disabled",
+    "Enabled"
+   ]
+  },
+  "Data Scramble": {
+   "val": [
+    "Enabled"
+   ]
+  },
+  "TSME": {
+   "val": [
+    "Disabled"
+   ]
+  },
+  "Precision Boost Overdrive": {
+   "val": [
+    "Advanced",
+    "Enabled",
+    "Set Thermal Point 85",
+    "Set Thermal Point 75"
+   ]
+  },
+  "PBO Limits": {
+   "val": [
+    "Manual"
+   ]
+  },
+  "PPT Limit [W]": {
+   "min": 88,
+   "max": 200
+  },
+  "TDC Limit [A]": {
+   "min": 75,
+   "max": 160
+  },
+  "EDC Limit [A]": {
+   "min": 150,
+   "max": 225
+  },
+  "Platform Thermal Throttle Ctrl": {
+   "val": [
+    "Manual"
+   ]
+  },
+  "Platform Thermal Throttle Limit": {
+   "min": 75,
+   "max": 95
+  },
+  "Precision Boost Overdrive Scalar Ctrl": {
+   "val": [
+    "Manual"
+   ]
+  },
+  "Precision Boost Overdrive Scalar": {
+   "val": [
+    "1X"
+   ]
+  },
+  "CPU Boost Clock Override": {
+   "val": [
+    "Disabled",
+    "Enabled (Positive)"
+   ]
+  },
+  "Max CPU Boost Clock Override(+)": {
+   "min": 0,
+   "max": 200
+  },
+  "Curve Optimizer": {
+   "val": [
+    "Disabled",
+    "All Cores",
+    "Per CCD",
+    "Per Core"
+   ]
+  },
+  "All Core Curve Optimizer Sign": {
+   "val": [
+    "Negative"
+   ]
+  },
+  "All Core Curve Optimizer Magnitude": {
+   "min": 0,
+   "max": 30
+  },
+  "CCD 0 Curve Optimizer Sign": {
+   "val": [
+    "Negative"
+   ]
+  },
+  "CCD 0 Curve Optimizer Magnitude": {
+   "min": 0,
+   "max": 30
+  },
+  "CCD 1 Curve Optimizer Sign": {
+   "val": [
+    "Negative"
+   ]
+  },
+  "CCD 1 Curve Optimizer Magnitude": {
+   "min": 0,
+   "max": 30
+  },
+  "Config TDP": {
+   "val": [
+    "Auto",
+    "120W(162W/120A/180A)",
+    "105W(142W/110A/170A)",
+    "65W(88W/75A/150A)"
+   ]
+  }
+ },
+ "ruido": [
+  "?",
+  "Combo CBS",
+  "EZ Config page"
+ ],
+ "_plataforma": "Itens que o F6 (padrao de fabrica) desfaz e que o host precisa: restaurar no MESMO plano da etapa 0, com estes valores. Nao sao tuning de RAM.",
+ "plataforma": [
+  "Restore after AC Power Loss",
+  "SR-IOV Support",
+  "IOMMU",
+  "PCIe ARI Support",
+  "PCIe ARI Enumeration",
+  "Power Supply Idle Control"
+ ]
+}

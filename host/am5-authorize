@@ -1,0 +1,14 @@
+#!/bin/bash
+# Uso no host PVE: am5-authorize "ssh-ed25519 AAAA... comentario"
+# Autoriza a chave do Claude externo: no host SO o am5-hostctl (sem shell); no CT 9501, root do CT.
+set -euo pipefail
+K="${1:?passe a chave publica entre aspas}"
+[[ "$K" =~ ^ssh-ed25519\ [A-Za-z0-9+/=]+(\ [A-Za-z0-9@._-]+)?$ ]] || { echo "chave invalida (esperado: 1 linha ssh-ed25519)"; exit 1; }
+B=$(awk '{print $2}' <<<"$K")
+A=/etc/pve/priv/authorized_keys
+if grep -qF "$B" "$A"; then echo "host: chave ja presente, nada alterado"; else
+  cp "$A" "/root/authorized_keys.bak-am5-$(date +%Y%m%dT%H%M%S)"
+  [ -z "$(tail -c1 "$A")" ] || echo >> "$A"
+  echo "restrict,command=\"/usr/local/sbin/am5-hostctl\" ssh-ed25519 $B am5-tuner" >> "$A"; echo "host: ok (so am5-hostctl)"; fi
+pct exec 9501 -- bash -c "mkdir -p /root/.ssh; grep -qF '$B' /root/.ssh/authorized_keys 2>/dev/null || echo 'ssh-ed25519 $B am5-tuner' >> /root/.ssh/authorized_keys"
+echo "CT 9501: ok"

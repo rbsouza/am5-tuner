@@ -1,0 +1,24 @@
+#!/bin/bash
+# pvebench: ponto unico de entrada (via SSH) para benchmark e captura de BIOS do PVE. LXC 9501.
+B=/opt/bench; R=$B/results
+case "$1" in
+  sys)       echo "BIOS $(cat /sys/class/dmi/id/bios_version) $(cat /sys/class/dmi/id/bios_date)"; echo "carga: $(cat /proc/loadavg)"; lscpu | grep -E "Model name|^CPU\(s\)|MHz"; free -m | sed -n 2p; sensors 2>/dev/null | grep -E "Tctl|temp1" | head -3 ;;
+  cpu)       shift; sysbench cpu --cpu-max-prime=20000 --threads=${1:-32} --time=${2:-10} run | awk '/events per second/{print "cpu_events_s",$4}' ;;
+  mem)       shift; $B/bin/membench.sh "${1:-teste}" $2 ;;
+  stress)    shift; nohup $B/bin/memstress.sh "${1:-teste}" "${2:-600}" "${3:-4}" >/dev/null 2>&1 & echo "iniciado; acompanhe com: pvebench status ${1:-teste}" ;;
+  status)    shift; cat $R/memstress-${1:-teste}.status 2>/dev/null || echo "sem status" ;;
+  bios)      shift; python3 $B/bin/bios-read.py "$@" ;;
+  results)   ls -lt $R | head -${2:-20} ;;
+  cat)       shift; cat "$R/$1" ;;
+  *) cat <<U
+uso: pvebench <comando>
+  sys                      BIOS, carga, CPU, temperatura
+  cpu [threads] [seg]      sysbench cpu
+  mem <rotulo> [ref.csv]   membench (leitura/triad/latencia, 5 reps) vs referencia
+  stress <rot> [seg] [GB]  stress-ng RAM em background (limite do CT: 6 GiB)
+  status <rot>             estado do stress
+  bios fetch|show|diff|diff-baseline|check   leitura somente-leitura das EFI vars
+  results | cat <arquivo>  lista / le resultados em $R
+U
+;;
+esac

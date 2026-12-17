@@ -1,0 +1,271 @@
+#!/usr/bin/env python3
+"""am5-hostctl: unica porta do Claude externo no host PVE (SSH forced-command).
+
+So aceita os verbos abaixo; nao ha shell. Nunca escreve em EFI vars, MSR ou SMU,
+nunca liga/para VM e nunca importa/limpa pool. Instalado pelo assistente-vm.
+"""
+import base64, glob, json, os, re, shlex, subprocess, sys, time
+
+CT = '9501'
+STATE = '/var/lib/am5/campaign.json'
+ESP_UUID = '12B9-D854'
+CT_MEM_MB = 106496          # 104 GiB durante a campanha
+NEED_AVAIL_GB = 108
+EFI = '/sys/firmware/efi/efivars/'
+VARS = {
+    'Setup': 'Setup-ec87d643-eba4-4bb5-a1e5-3f3e36b20da9',
+    'AmdSetupRPL': 'AmdSetupRPL-3a997502-647a-4c82-998e-52ef9486a247',
+    'AMD_PBS_SETUP': 'AMD_PBS_SETUP-a339d746-f678-49b3-9fc7-54ce0f9df226',
+    'AodSetupRpl': 'AodSetupRpl-5ed15dc0-edef-4161-9151-6014c4cc630c',
+}
+# "MCE: In-kernel MCE decoding enabled." e linha normal de boot: nao casar.
+KERR = re.compile(r'\[Hardware Error\]|Machine check events logged|general protection fault|'
+                  r'\bOops\b|BUG: |kernel BUG|unable to handle|Uncorrected error|checksum error|Kernel panic', re.I)
+
+
+def sh(*cmd, check=False, timeout=60):
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    if check and r.returncode:
+        die(f'{" ".join(cmd)}: {r.stderr.strip()[:400]}')
+    return r.stdout
+
+
+def die(msg, code=3):
+    print(json.dumps({'ok': False, 'erro': msg}, ensure_ascii=False)); sys.exit(code)
+
+
+def ok(**k):
+    print(json.dumps({'ok': True, **k}, ensure_ascii=False))
+
+
+def running_vms():
+    return [l.split()[0] + ':' + l.split()[1] for l in sh('qm', 'list').splitlines()[1:] if ' running ' in l]
+
+
+def meminfo():
+    return {l.split(':')[0]: int(l.split()[1]) for l in open('/proc/meminfo')}
+
+
+def kernel_errors(boot='0'):
+    lines = sh('journalctl', '-k', '-b', boot, '--no-pager', '-o', 'short-iso').splitlines()
+    return [l for l in lines if KERR.search(l)]
+
+
+def temps():
+    t = {'dimm': []}
+    for h in glob.glob('/sys/class/hwmon/hwmon*'):
+        try:
+            name = open(h + '/name').read().strip()
+            if name == 'spd5118':
+                t['dimm'].append(int(open(h + '/temp1_input').read()) / 1000)
+            elif name == 'k10temp':
+                for f, k in (('temp1', 'tctl'), ('temp3', 'ccd0'), ('temp4', 'ccd1')):
+                    if os.path.exists(f'{h}/{f}_input'):
+                        t[k] = int(open(f'{h}/{f}_input').read()) / 1000
+        except OSError:
+            pass
+    return t
+
+
+def zpools():
+    out = []
+    for l in sh('zpool', 'list', '-H', '-o', 'name,health').splitlines():
+        n, h = l.split('\t')
+        st = sh('zpool', 'status', '-p', n)
+        errs = sum(int(a) + int(b) + int(c) for a, b, c in
+                   re.findall(r'^\s+\S+\s+(?:ONLINE|DEGRADED|FAULTED)\s+(\d+)\s+(\d+)\s+(\d+)', st, re.M))
+        scan = re.search(r'scan: (.*)', st)
+        out.append({'nome': n, 'saude': h, 'erros': errs, 'scan': scan.group(1) if scan else '',
+                    'dados_ok': 'No known data errors' in st})
+    return out
+
+
+def campaign():
+    try:
+        return json.load(open(STATE))
+    except (OSError, ValueError):
+        return None
+
+
+def need_campaign():
+    if not campaign():
+        die('nenhuma campanha ativa: rode campaign-begin (depende do humano ter desligado as VMs)')
+
+
+def bench_active():
+    return sh('pct', 'exec', CT, '--', 'systemctl', 'is-active', 'am5-bench').strip() in ('active', 'activating')
+
+
+def need_quiet():
+    """Pre-condicoes para reiniciar/desligar ou mexer na memoria."""
+    need_campaign()
+    if v := running_vms():
+        die(f'VMs ligadas: {v}. Nao desligo VM; peca ao humano.')
+    if p := [z['nome'] for z in zpools() if z['nome'] != 'rpool']:
+        die(f'pool alem do rpool importado: {p}. Nao arriscar com RAM em teste; chame o humano.')
+    if bench_active():
+        die('benchmark em andamento no CT')
+
+
+def telemetry(_):
+    mem = sh('dmidecode', '-t', 'memory')
+    m = meminfo()
+    errs = kernel_errors()
+    ok(ts=time.strftime('%Y-%m-%dT%H:%M:%S%z'), boot_id=open('/proc/sys/kernel/random/boot_id').read().strip(),
+       uptime_s=int(float(open('/proc/uptime').read().split()[0])), kernel=os.uname().release,
+       load1=os.getloadavg()[0], bios=sh('dmidecode', '-s', 'bios-version').strip(),
+       ram_mts=sorted(set(re.findall(r'Configured Memory Speed: (\d+)', mem))),
+       mem_disponivel_gb=round(m['MemAvailable'] / 2**20, 1), hugepages=m['HugePages_Total'],
+       temps=temps(), erros_kernel=len(errs), erros_kernel_ultimos=errs[-10:],
+       zpools=zpools(), vms_ligadas=running_vms(), campanha=bool(campaign()), bench_ativo=bench_active())
+
+
+def bios_dump(_):
+    ok(bios=sh('dmidecode', '-s', 'bios-version').strip(),
+       vars={k: base64.b64encode(open(EFI + v, 'rb').read()).decode() for k, v in VARS.items()})
+
+
+def prev_boot(_):
+    """Fim do boot anterior: serve para saber se caiu ou desligou limpo."""
+    tail = sh('journalctl', '-b', '-1', '-n', '25', '--no-pager', '-o', 'short-iso').splitlines()
+    clean = any(re.search(r'Reached target.*(Reboot|Power-?Off|Shutdown)|systemd-shutdown|Journal stopped', l) for l in tail)
+    ok(desligou_limpo=clean, erros_kernel=kernel_errors('-1')[-15:], fim=tail[-12:])
+
+
+def campaign_begin(_):
+    if campaign():
+        return ok(msg='campanha ja ativa', **campaign())
+    if v := running_vms():
+        die(f'VMs ligadas: {v}. O humano precisa desliga-las antes.')
+    if p := [z['nome'] for z in zpools() if z['nome'] != 'rpool']:
+        die(f'pool alem do rpool importado: {p}. O humano precisa exportar/desconectar antes.')
+    onboot = []
+    for l in sh('qm', 'list').splitlines()[1:]:
+        vid = l.split()[0]
+        if re.search(r'^onboot: 1', sh('qm', 'config', vid), re.M):
+            onboot.append(vid)
+    mem = re.search(r'^memory: (\d+)', sh('pct', 'config', CT), re.M)
+    st = {'inicio': time.strftime('%Y-%m-%dT%H:%M:%S%z'), 'onboot_vms': onboot, 'ct_mem': mem.group(1) if mem else '6144'}
+    os.makedirs(os.path.dirname(STATE), exist_ok=True)
+    with open(STATE, 'w') as f:      # grava antes de mudar, para o campaign-end sempre poder restaurar
+        json.dump(st, f); f.flush(); os.fsync(f.fileno())
+    for vid in onboot:
+        sh('qm', 'set', vid, '--onboot', '0', check=True)
+    ok(msg='campanha iniciada; onboot das VMs suspenso', **st)
+
+
+def campaign_end(_):
+    st = campaign() or die('nenhuma campanha ativa')
+    if bench_active():
+        die('benchmark em andamento no CT')
+    for vid in st['onboot_vms']:
+        sh('qm', 'set', vid, '--onboot', '1', check=True)
+    sh('pct', 'set', CT, '--memory', st['ct_mem'], check=True)
+    os.rename(STATE, STATE + '.' + time.strftime('%Y%m%dT%H%M%S'))
+    ok(msg='campanha encerrada; onboot e RAM do CT restaurados. Hugepages voltam no proximo boot. '
+           'Ligar VMs e reconectar discos/GPU e com o humano.', **st)
+
+
+def prep(_):
+    """Libera as hugepages (so ate o proximo boot) e abre o teto de RAM do CT."""
+    need_quiet()
+    open('/proc/sys/vm/nr_hugepages', 'w').write('0')
+    time.sleep(3)
+    avail = meminfo()['MemAvailable'] / 2**20
+    if avail < NEED_AVAIL_GB:
+        die(f'so {avail:.0f} GiB disponiveis; preciso de {NEED_AVAIL_GB}')
+    sh('pct', 'set', CT, '--memory', str(CT_MEM_MB), check=True)
+    ok(mem_disponivel_gb=round(avail, 1), ct_mem_mb=CT_MEM_MB)
+
+
+def set_memtest_once():
+    """Proximo boot (mesmo passando pela BIOS) cai no Memtest86+, que roda da ESP sem tocar no rpool."""
+    mnt = '/run/am5-esp'
+    os.makedirs(mnt, exist_ok=True)
+    sh('mount', f'/dev/disk/by-uuid/{ESP_UUID}', mnt, check=True)
+    try:
+        if 'menuentry "Memory test (memtest86+x64.efi)"' not in open(mnt + '/grub/grub.cfg').read():
+            die('entrada do Memtest86+ nao existe no grub.cfg da ESP')
+        sh('grub-reboot', f'--boot-directory={mnt}', 'Memory test (memtest86+x64.efi)', check=True)
+    finally:
+        sh('umount', mnt)
+
+
+def power(kind):
+    def f(args):
+        need_quiet()
+        if '--memtest' in args:
+            set_memtest_once()
+        cmd = {'reboot-bios': ['systemctl', 'reboot', '--firmware-setup'],
+               'reboot-os': ['systemctl', 'reboot'], 'poweroff': ['systemctl', 'poweroff']}[kind]
+        sh('sync')
+        sh('systemd-run', '--on-active=3', '--collect', *cmd, check=True)
+        ok(msg=f'{kind} em 3 s', memtest_no_proximo_boot='--memtest' in args)
+    return f
+
+
+def scrub(_):
+    need_campaign()
+    sh('zpool', 'scrub', 'rpool', check=True)
+    ok(msg='scrub do rpool iniciado; acompanhe em telemetry.zpools')
+
+
+USB_MAX = 256 * 2**20      # teto do que o usb-pull devolve
+
+
+def usb_parts():
+    """Particoes FAT/exFAT em disco USB (pendrive). ESP (NVMe) e bulk (SATA) ficam de fora pelo transporte."""
+    devs = json.loads(sh('lsblk', '-J', '-b', '-o', 'NAME,PATH,TRAN,TYPE,FSTYPE,LABEL,SIZE,MOUNTPOINT'))['blockdevices']
+    out = []
+    def walk(ds, tran):
+        for d in ds:
+            t = d.get('tran') or tran
+            if t == 'usb' and d.get('fstype') in ('vfat', 'exfat') and d.get('type') in ('part', 'disk'):
+                out.append({k: d.get(k) for k in ('path', 'label', 'fstype', 'size', 'mountpoint')})
+            walk(d.get('children') or [], t)
+    walk(devs, None)
+    return out
+
+
+def usb_list(_):
+    ok(pendrives=usb_parts())
+
+
+def usb_pull(_):
+    """Monta o pendrive so para leitura e devolve os arquivos (tar no stdout). Nada e escrito nele."""
+    import tarfile
+    ps = usb_parts()
+    if len(ps) != 1:
+        die(f'preciso de exatamente 1 pendrive FAT32/exFAT no PVE; achei {len(ps)}: {[p["path"] for p in ps]}')
+    p, mnt = ps[0], '/run/am5-usb'
+    if p['mountpoint']:
+        die(f'{p["path"]} ja esta montado em {p["mountpoint"]}; nao mexo')
+    os.makedirs(mnt, exist_ok=True)
+    sh('mount', '-o', 'ro,nosuid,nodev,noexec', p['path'], mnt, check=True)
+    try:
+        total, files = 0, []
+        for d, _, fs in os.walk(mnt):
+            for f in sorted(fs):
+                fp = os.path.join(d, f)
+                if os.path.isfile(fp) and not os.path.islink(fp):
+                    total += os.path.getsize(fp)
+                    if total > USB_MAX:
+                        die(f'pendrive tem mais de {USB_MAX >> 20} MB; deixe so os arquivos da campanha')
+                    files.append(fp)
+        with tarfile.open(fileobj=sys.stdout.buffer, mode='w|') as t:
+            for fp in files:
+                t.add(fp, arcname=os.path.relpath(fp, mnt))
+    finally:
+        sh('umount', mnt)
+
+
+VERBS = {'telemetry': telemetry, 'bios-dump': bios_dump, 'prev-boot': prev_boot, 'prep': prep, 'scrub': scrub,
+         'campaign-begin': campaign_begin, 'campaign-end': campaign_end,
+         'reboot-bios': power('reboot-bios'), 'reboot-os': power('reboot-os'), 'poweroff': power('poweroff'),
+         'usb-list': usb_list, 'usb-pull': usb_pull}
+
+if __name__ == '__main__':
+    argv = shlex.split(os.environ['SSH_ORIGINAL_COMMAND']) if 'SSH_ORIGINAL_COMMAND' in os.environ and len(sys.argv) == 1 else sys.argv[1:]
+    if not argv or argv[0] not in VERBS or any(a != '--memtest' for a in argv[1:]):
+        die('verbos: ' + ', '.join(VERBS) + ' (reboot-* aceita --memtest)', 2)
+    VERBS[argv[0]](argv[1:])

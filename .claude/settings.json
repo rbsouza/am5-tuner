@@ -1,0 +1,48 @@
+{
+  "model": "sonnet",
+  "advisorModel": "opus",
+  "permissions": {
+    "allow": [
+      "Read(./**)",
+      "Skill",
+      "Bash(./bin/am5:*)",
+      "Bash(./tools/*)",
+      "Bash(tools/*)",
+      "Bash(python3 tools/*)",
+      "Edit(runs/**)",
+      "Write(runs/**)",
+      "Write(RELATORIO.md)",
+      "Edit(RELATORIO.md)",
+      "Edit(tools/**)",
+      "Write(tools/**)",
+      "Edit(aprendizado/**)",
+      "Write(aprendizado/**)",
+      "Edit(data/bios-ui.json)",
+      "Write(data/bios-ui.json)",
+      "WebSearch",
+      "WebFetch",
+      "mcp__one-kvm__one_kvm_get_status",
+      "mcp__one-kvm__one_kvm_screenshot",
+      "mcp__one-kvm__one_kvm_execute_actions",
+      "mcp__one-kvm__one_kvm_power",
+      "Agent(worker)",
+      "mcp__codex__consultar",
+      "mcp__agy__consultar"
+    ],
+    "deny": [
+      "Edit(data/limits.json)",
+      "Write(data/limits.json)",
+      "Edit(data/aux.json)",
+      "Write(data/aux.json)",
+      "Read(keys/am5_ed25519)",
+      "Read(~/.ssh/**)",
+      "Read(~/.codex/auth.json)",
+      "Read(//home/aux/**)",
+      "Edit(.claude/settings.json)",
+      "Write(.claude/settings.json)",
+      "Edit(.claude/agents/**)",
+      "Write(.claude/agents/**)"
+    ],
+    "defaultMode": "dontAsk"
+  }
+}

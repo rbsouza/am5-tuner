@@ -1,0 +1,11 @@
+{
+ "_": "Modelos dos auxiliares (bin/aux-mcp). modelo null = padrao da conta. So o humano ou o assistente-vm alteram.",
+ "codex": {
+  "normal":   {"modelo": null, "esforco": "medium", "limite_s": 600},
+  "profundo": {"modelo": "gpt-6.2-astra", "esforco": "xhigh", "limite_s": 1800}
+ },
+ "agy": {
+  "normal":   {"modelo": null, "esforco": "medium", "limite_s": 600},
+  "profundo": {"modelo": null, "esforco": "xhigh", "limite_s": 1800}
+ }
+}

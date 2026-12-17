@@ -1,0 +1,458 @@
+#!/usr/bin/env python3
+"""am5 - cliente da campanha de tuning (roda na maquina externa; so Python 3.8+ e ssh).
+
+  doctor                             testa acesso, versao da BIOS e limites
+  status                             host + ultima linha do diario
+  campaign begin|end                 suspende/restaura onboot das VMs (VMs ja desligadas pelo humano)
+  propose LABEL --base B --set "Opcao=valor" [--set ...] --why "..."   plano de 1+ mudancas: valida nos limites e registra
+  reboot-bios [--memtest] | reboot-os [--memtest] | poweroff
+  wait-up [--timeout S] [--novo-boot] espera o PVE voltar (de um boot NOVO) e diz se o boot anterior caiu
+  snapshot LABEL                     guarda EFI vars + telemetria em runs/LABEL/
+  verify LABEL                       snapshot + confere se SO o proposto mudou em relacao a base
+  run PERFIL LABEL                   bench|quick|full|endurance; bloqueia ate acabar (use em background)
+  bios show REGEX [LABEL] | bios diff A B      A/B = label em runs/ ou dump em data/dumps/
+  compare LABEL [REF] | rank         deltas de banda/latencia; ranking dos estaveis
+  note "texto" | journal [N]         diario persistente (runs/journal.jsonl)
+  caminho                            regenera CAMINHO.md: receita do melhor a partir do padrao de fabrica + trilha percorrida
+  usb ls | usb pull LABEL            pendrive FAT32 no PVE (perfis OC e capturas F12 da BIOS) -> runs/LABEL/usb/
+  aprender                           instala aprendizado/<nome>/SKILL.md como skill (.claude/skills/<nome>/); roda no sync
+  sync                               caminho + commit + push de runs/, RELATORIO.md, CAMINHO.md, skills e tools/
+"""
+import argparse, base64, io, json, os, re, subprocess, sys, tarfile, time
+ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+RUNS, DATA = ROOT + '/runs', ROOT + '/data'
+CFG = {'HOST': 'root@192.168.1.2', 'CT': 'root@192.168.1.173', 'KEY': ROOT + '/keys/am5_ed25519'}
+if os.path.exists(ROOT + '/env.conf'):
+    CFG.update(l.strip().split('=', 1) for l in open(ROOT + '/env.conf') if '=' in l and not l.startswith('#'))
+LIM = json.load(open(DATA + '/limits.json'))
+ORDER = ['bench', 'quick', 'full', 'endurance']
+PADRAO = 'dump-20261209-padrao-1.A93'       # EFI vars com "Load Optimized Defaults" (F6) na BIOS 1.A93
+METR = [('leitura_GBs', 1), ('escrita_GBs', 1), ('leitura_CCD0_GBs', 1), ('leitura_CCD1_GBs', 1),
+        ('triad_MBs', 1), ('lat_CCD0_ns', -1), ('lat_CCD1_ns', -1)]
+
+
+class Down(Exception):
+    pass
+
+
+def die(m, c=1):
+    print('ERRO:', m, file=sys.stderr); sys.exit(c)
+
+
+def ssh(dst, cmd, timeout=90, binario=False):
+    try:
+        r = subprocess.run(['ssh', '-i', CFG['KEY'], '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=6',
+                            '-o', 'ServerAliveInterval=5', '-o', 'ServerAliveCountMax=3', '-o', 'StrictHostKeyChecking=accept-new',
+                            '-o', f'UserKnownHostsFile={ROOT}/keys/known_hosts', dst, cmd],
+                           capture_output=True, text=not binario, timeout=timeout, stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        raise Down(f'{dst}: sem resposta em {timeout}s')
+    if r.returncode == 255:
+        raise Down(f'{dst}: {(r.stderr.decode(errors="replace") if binario else r.stderr).strip()[-200:]}')
+    return r
+
+
+def host(verb, fatal=True):
+    r = ssh(CFG['HOST'], verb)
+    try:
+        j = json.loads(r.stdout)
+    except ValueError:
+        die(f'resposta inesperada do host: {r.stdout[:200]} {r.stderr[:200]}')
+    if fatal and not j.get('ok'):
+        die(f'host recusou "{verb}": {j.get("erro")}', 3)
+    return j
+
+
+def check_label(l):
+    if not re.fullmatch(r'[A-Za-z0-9._-]{1,80}', l):
+        die('label: so letras, numeros, . _ -')
+    return l
+
+
+def log(kind, **k):
+    os.makedirs(RUNS, exist_ok=True)
+    with open(RUNS + '/journal.jsonl', 'a') as f:
+        f.write(json.dumps({'ts': time.strftime('%Y-%m-%dT%H:%M:%S%z'), 'tipo': kind, **k}, ensure_ascii=False) + '\n')
+        f.flush(); os.fsync(f.fileno())
+
+
+def dump(path, obj):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    json.dump(obj, open(path, 'w'), indent=1, ensure_ascii=False)
+
+
+def load(path):
+    return json.load(open(path)) if os.path.exists(path) else None
+
+
+# ---------- BIOS (somente leitura) ----------
+def bios_dir(x):
+    for d in (f'{RUNS}/{x}/bios', f'{DATA}/dumps/{x}'):
+        if os.path.isdir(d):
+            return d
+    die(f'sem dump de BIOS para "{x}"')
+
+
+def decode(d):
+    ver = open(d + '/bios-version.txt').read().strip(); mp = f'{DATA}/map-{ver}.json'
+    if not os.path.exists(mp):
+        die(f'BIOS {ver} sem mapa: nao confiar na decodificacao; parar e avisar o humano')
+    out, raw = {}, {}
+    for k, q in json.load(open(mp))['q'].items():
+        var, off = k.split('|'); off = int(off)
+        if var not in raw:
+            p = f'{d}/{var}.bin'; raw[var] = open(p, 'rb').read()[4:] if os.path.exists(p) else b''
+        if off + q['sz'] > len(raw[var]):
+            continue
+        v = int.from_bytes(raw[var][off:off + q['sz']], 'little')
+        out[(var, off)] = (q['name'].strip(), v, next((str(o[0]) for o in q['opts'] if o[1] == v), str(v)))
+    return out
+
+
+def bdiff(a, b):
+    A, B = decode(bios_dir(a)), decode(bios_dir(b))
+    return [(f'{k[0]}@{k[1]}', B[k][0], A[k][2], B[k][2]) for k in sorted(B)
+            if k in A and A[k][1] != B[k][1] and B[k][0] not in LIM['ruido']]
+
+
+def snapshot(label):
+    j = host('bios-dump'); d = f'{RUNS}/{check_label(label)}/bios'; os.makedirs(d, exist_ok=True)
+    for k, v in j['vars'].items():
+        open(f'{d}/{k}.bin', 'wb').write(base64.b64decode(v))
+    open(d + '/bios-version.txt', 'w').write(j['bios'] + '\n')
+    t = host('telemetry'); dump(f'{RUNS}/{label}/telemetria.json', t)
+    return t
+
+
+# ---------- proposta / conferencia ----------
+def validate(name, val):
+    p = LIM['perm'].get(name)
+    if p is None:
+        die(f'"{name}" nao esta na lista de permissao (data/limits.json): proibido sem o humano')
+    if val.lower() == 'auto':
+        return 'Auto' if p.get('auto', True) else die(f'{name}: Auto nao permitido (placa pode exceder o limite)')
+    if 'val' in p:
+        return val if val in p['val'] else die(f'{name}: permitido {p["val"]}')
+    try:
+        n = int(val)
+    except ValueError:
+        die(f'{name}: use inteiro (mV, MHz, MT/s ou clocks)')
+    if not p['min'] <= n <= p['max']:
+        die(f'{name}={n} fora do limite {p["min"]}..{p["max"]}')
+    return str(n)
+
+
+def propose(a):
+    check_label(a.label)
+    if os.path.exists(f'{RUNS}/{a.label}/proposta.json'):
+        die('label ja usado; cada configuracao tem label proprio')
+    bios_dir(a.base)
+    ch = {}
+    for s in a.set:
+        n, _, v = s.partition('='); n = n.strip()
+        ch[n] = validate(n, v.strip())
+    dump(f'{RUNS}/{a.label}/proposta.json', {'base': a.base, 'mudancas': ch, 'porque': a.why})
+    log('proposta', label=a.label, base=a.base, mudancas=ch, porque=a.why)
+    print(f'OK, plano de {len(ch)} mudanca(s) registrado. Aplique exatamente:'); [print(f'  {k} = {v}') for k, v in ch.items()]
+    print(f'  -> tools/bios.py aplicar {a.label}  e depois  tools/bios.py revisar {a.label}')
+
+
+def norm(v):
+    v = v.lower().replace('mhz', '').strip()
+    return 'auto' if v in ('0', 'auto') else v
+
+
+def verify(a):
+    pr = load(f'{RUNS}/{a.label}/proposta.json') or die('sem proposta para esse label')
+    t = snapshot(a.label); d = bdiff(pr['base'], a.label); bad = False
+    for n, v in pr['mudancas'].items():
+        hit = [x for x in d if x[1].lower() == n.lower() and norm(x[3]) == norm(v)]
+        print(('OK      ' if hit else 'FALTOU  ') + f'{n} = {v}' + (f'  ({hit[0][0]}: {hit[0][2]} -> {hit[0][3]})' if hit else ''))
+        bad |= not hit
+    names = {n.lower() for n in pr['mudancas']}
+    for x in (extra := [x for x in d if x[1].lower() not in names]):
+        print(f'EXTRA   {x[0]} {x[1]}: {x[2]} -> {x[3]}')
+    print('RAM efetiva:', t['ram_mts'], 'MT/s | erros kernel:', t['erros_kernel'], '| rpool:', t['zpools'])
+    log('conferencia', label=a.label, faltou=bad, extras=len(extra), ram_mts=t['ram_mts'])
+    if bad or extra:
+        print('\nATENCAO: FALTOU = nao aplicou ou a placa grava em outro campo (confirme a tela no KVM e anote com note).'
+              '\nEXTRA = efeito do preset/EXPO, ou tecla errada. Explique cada um antes de medir; sem explicacao, volte a BIOS.')
+        sys.exit(4)
+
+
+# ---------- execucao ----------
+def health(t):
+    p = []
+    if t['erros_kernel']: p.append(f'{t["erros_kernel"]} erro(s) de kernel: {t["erros_kernel_ultimos"][-1:]}')
+    for z in t['zpools']:
+        if z['saude'] != 'ONLINE' or z['erros'] or not z['dados_ok']: p.append(f'ZFS {z["nome"]}: {z["saude"]}, {z["erros"]} erros')
+    return p
+
+
+def run(a):
+    L = check_label(a.label)
+    if not os.path.isdir(f'{RUNS}/{L}/bios'):
+        die('rode "snapshot" ou "verify" antes: sem dump a medida nao tem dono')
+    if os.path.exists(f'{RUNS}/{L}/{a.perfil}.json') and not a.repetir:
+        die('esse perfil ja rodou nesse label (use --repetir)')
+    pre = host('telemetry')
+    if pre['bench_ativo']: die('ja ha benchmark rodando')
+    if h := health(pre): die('host ja doente antes do teste => INSTAVEL: ' + '; '.join(h), 5)
+    if not a.sem_prep: host('prep')
+    t0 = time.time()
+    while (pre := host('telemetry'))['load1'] > 0.8:
+        if time.time() - t0 > 600: die(f'host nao ficou ocioso (load {pre["load1"]:.2f})')
+        time.sleep(20)
+    remote = f'/opt/bench/results/{L}.{a.perfil}.json'
+    r = ssh(CFG['CT'], f'rm -f {remote}; systemd-run --unit=am5-bench --collect /opt/bench/bin/run_bench.py '
+                       f'--profile {a.perfil} --label {L} --mem-gb {a.mem_gb} --scale {a.scale}')
+    if r.returncode: die(r.stderr)
+    log('inicio', label=L, perfil=a.perfil); res, last, down, idle = None, '', 0, 0
+    while True:
+        time.sleep(10)
+        try:
+            out = ssh(CFG['CT'], f'cat {remote} 2>/dev/null; echo; echo "@@$(systemctl is-active am5-bench)"', 30).stdout; down = 0
+            body, _, act = out.rpartition('@@'); res = json.loads(body) if body.strip() else res
+            if res and res['status'] != 'RODANDO': break
+            idle = 0 if act.strip() in ('active', 'activating') else idle + 1
+            if idle >= 3: res = {**(res or {}), 'status': 'FALHOU', 'motivo': 'suite morreu sem resultado (reboot ou kill)'}; break
+            if res and res['fase'] != last: last = res['fase']; print(time.strftime('%H:%M:%S'), last, res['pico_c'], flush=True)
+        except (Down, ValueError) as e:
+            down = down or time.time()
+            if time.time() - down > 240:
+                res = {**(res or {}), 'status': 'CAIU', 'motivo': f'host sumiu durante {last or "inicio"}: {e}'}; break
+    out = {'label': L, 'perfil': a.perfil, 'pre': pre, 'res': res}
+    if res['status'] != 'CAIU':
+        try:
+            out['pos'] = post = host('telemetry'); h = health(post)
+            if post['boot_id'] != pre['boot_id']: h.append('host reiniciou no meio do teste')
+            if h: res['status'], res['motivo'] = 'FALHOU', '; '.join(h + [res.get('motivo', '')])
+        except Down as e:
+            res['status'], res['motivo'] = 'CAIU', f'host sumiu ao final: {e}'
+    dump(f'{RUNS}/{L}/{a.perfil}.json', out)
+    log('resultado', label=L, perfil=a.perfil, status=res['status'], motivo=res.get('motivo', ''),
+        leitura=res.get('metricas', {}).get('leitura_GBs', {}).get('mediana'), pico=res.get('pico_c'))
+    print(f'\n{L} [{a.perfil}] => {res["status"]} {res.get("motivo", "")} | picos {res.get("pico_c")}')
+    if res.get('metricas'): table(L)
+    sys.exit(0 if res['status'] in ('PASSOU', 'MEDIDO') else 5)
+
+
+def best(label):
+    """(metricas mais recentes, maior perfil aprovado, reprovado?)"""
+    m = top = None; bad = False
+    for p in ORDER:
+        j = load(f'{RUNS}/{label}/{p}.json')
+        if not j: continue
+        s = j['res']['status']; m = j['res'].get('metricas') or m
+        if s in ('PASSOU', 'MEDIDO'): top = p
+        elif s in ('FALHOU', 'CAIU'): bad = True
+    return m, top, bad
+
+
+def table(label, ref=None):
+    ref = ref or (load(f'{RUNS}/{label}/proposta.json') or {}).get('base')
+    m = best(label)[0] or die('sem metricas'); r = best(ref)[0] if ref else None
+    print(f'{"metrica":18}{"mediana":>10}{"faixa":>18}' + (f'{"ref":>10}{"delta":>9}  ({ref})' if r else ''))
+    for k, sgn in METR:
+        x = m[k]; line = f'{k:18}{x["mediana"]:10.1f}{x["min"]:9.1f}..{x["max"]:<7.1f}'
+        if r:
+            y = r[k]; d = (x['mediana'] / y['mediana'] - 1) * 100
+            apart = x['min'] > y['max'] or x['max'] < y['min']
+            line += f'{y["mediana"]:10.1f}{d:+8.1f}%  ' + ('MELHOR' if d * sgn > 1 and apart else 'PIOR' if d * sgn < -1 and apart else 'empate')
+        print(line)
+
+
+def rank():
+    rows = []
+    for l in sorted(os.listdir(RUNS)):
+        if os.path.isdir(f'{RUNS}/{l}'):
+            m, top, bad = best(l)
+            if m or bad: rows.append((bad, -(m['leitura_GBs']['mediana'] if m else 0), l, top, m))
+    for bad, neg, l, top, m in sorted(rows, key=lambda r: r[:3]):
+        print(f'{"REPROVADO" if bad else top or "-":11}{-neg:7.1f} GB/s  ' + (f'lat {m["lat_CCD0_ns"]["mediana"]:.1f}/{m["lat_CCD1_ns"]["mediana"]:.1f}  ' if m else '') + l)
+
+
+def boot_pendente(novo):
+    """boot_id que NAO serve como 'voltou': o de antes do ultimo reboot pedido pelo kit, ou o atual com --novo-boot."""
+    ult = None
+    for l in journal(100000):
+        j = json.loads(l)
+        if j['tipo'] in ('energia', 'voltou'):
+            ult = j
+    if novo:
+        try:
+            return host('telemetry')['boot_id']
+        except Down:
+            return ult.get('boot_id_antes') if ult and ult['tipo'] == 'energia' else None
+    return ult.get('boot_id_antes') if ult and ult['tipo'] == 'energia' else None
+
+
+def wait_up(to, novo=False):
+    t0, velho = time.time(), boot_pendente(novo)
+    if velho:
+        print('esperando um boot diferente de', velho[:8], flush=True)
+    while time.time() - t0 < to:
+        try:
+            t = host('telemetry')
+            if velho and t['boot_id'] == velho:
+                time.sleep(15); continue
+            p = host('prev-boot')
+            print(json.dumps({k: t[k] for k in ('uptime_s', 'ram_mts', 'erros_kernel', 'zpools', 'temps')}, ensure_ascii=False))
+            print('boot anterior desligou limpo:', p['desligou_limpo'], '| erros nele:', len(p['erros_kernel']))
+            return log('voltou', uptime=t['uptime_s'], limpo=p['desligou_limpo'], erros_kernel=t['erros_kernel'], boot_id=t['boot_id'])
+        except Down:
+            time.sleep(10)
+    die(f'host nao respondeu em {to}s: olhe a tela no KVM (skill am5-recovery)', 6)
+
+
+def aprovado(label):
+    m, top, bad = best(label)
+    return m and not bad and top in ('quick', 'full', 'endurance')
+
+
+NUCLEO = {'am5-tuner', 'am5-bench', 'am5-recovery', 'bios-kvm'}     # skills do humano: aprendizado nao sobrescreve
+
+
+def aprender():
+    """O Claude Code nao deixa o modelo escrever em .claude/: ele escreve em aprendizado/ e este comando instala."""
+    import shutil
+    base, feitas = ROOT + '/aprendizado', []
+    for n in sorted(os.listdir(base)) if os.path.isdir(base) else []:
+        src = f'{base}/{n}'
+        if not os.path.isfile(src + '/SKILL.md'):
+            continue
+        if n in NUCLEO or not re.fullmatch(r'[a-z0-9][a-z0-9-]{1,40}', n):
+            print(f'ignorada: aprendizado/{n} (nome reservado ou invalido)'); continue
+        head = open(src + '/SKILL.md').read(2000)
+        if not re.match(r'---\n(?=[\s\S]*^name: ' + re.escape(n) + r'\s*$)(?=[\s\S]*^description: .{20,})[\s\S]*?\n---', head, re.M):
+            print(f'ignorada: aprendizado/{n}/SKILL.md precisa de frontmatter com name: {n} e description'); continue
+        dst = f'{ROOT}/.claude/skills/{n}'
+        shutil.rmtree(dst, ignore_errors=True); shutil.copytree(src, dst); feitas.append(n)
+    return feitas
+
+
+def esc(x):
+    return str(x).replace('|', '/').replace('\n', ' ')
+
+
+def caminho():
+    """CAMINHO.md: como chegar ao melhor aprovado partindo do padrao de fabrica, e a trilha de tudo o que foi tentado."""
+    labs = [l for l in sorted(os.listdir(RUNS)) if os.path.isdir(f'{RUNS}/{l}') and not l.startswith('_')] if os.path.isdir(RUNS) else []
+    ok = sorted((l for l in labs if aprovado(l) and os.path.isdir(f'{RUNS}/{l}/bios')),
+                key=lambda l: (ORDER.index(best(l)[1]), best(l)[0]['leitura_GBs']['mediana']))
+    L = ['# Caminho da campanha', '', '_Gerado por `./bin/am5 caminho` (roda em todo `sync`). Não edite à mão._', '']
+    L += ['## Recomeçar do zero', '', 'BIOS 1.A93. Na BIOS: **F6** (padrões de fábrica), depois ajuste cada linha abaixo e salve com F10.',
+          'Com o pendrive, o perfil OC exportado está em `runs/<label>/usb/`.', '']
+    if ok:
+        b = ok[-1]; m, top, _ = best(b)
+        L += [f'Melhor aprovado: **{b}**, {m["leitura_GBs"]["mediana"]:.1f} GB/s de leitura, aprovado no `{top}`.', '',
+              '| Opção (nome no mapa da BIOS) | Padrão | Valor |', '|---|---|---|']
+        L += [f'| {esc(n)} | {esc(x)} | **{esc(y)}** |' for k, n, x, y in bdiff(PADRAO, b)
+              if not k.startswith('AodSetupRpl@') and n.strip() not in ('?', 'Combo CBS')]   # sem nome ou rotulo trocado no mapa
+    else:
+        L += ['Ainda não há configuração aprovada no `quick`.']
+    L += ['', '## Trilha', '', '| Quando | Evento | Detalhe |', '|---|---|---|']
+    for l in journal(100000):
+        j = json.loads(l); t = j['tipo']; q = j['ts'][:16].replace('T', ' ')
+        if t == 'proposta':
+            ch = ', '.join(f'{k}={v}' for k, v in j['mudancas'].items())
+            L.append(f'| {q} | plano **{j["label"]}** (base {j["base"]}) | {esc(ch)}. Por quê: {esc(j["porque"])} |')
+        elif t == 'resultado':
+            L.append(f'| {q} | {j["perfil"]} {j["label"]}: **{j["status"]}** | leitura {j.get("leitura")} GB/s; {esc(j.get("motivo", ""))} |')
+        elif t in ('nota', 'conferencia', 'campanha', 'voltou'):
+            d = j.get('texto') or ', '.join(f'{k}={v}' for k, v in j.items() if k not in ('ts', 'tipo'))
+            L.append(f'| {q} | {t} | {esc(str(d)[:300])} |')
+    open(ROOT + '/CAMINHO.md', 'w').write('\n'.join(L) + '\n')
+    return len(ok)
+
+
+def sync():
+    def git(*c):
+        r = subprocess.run(['git', '-C', ROOT, *c], capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+        return r.returncode, (r.stdout + r.stderr).strip()
+    caminho(); aprender()
+    git('add', '--', *[p for p in ('runs', 'RELATORIO.md', 'CAMINHO.md', 'aprendizado', '.claude/skills', 'tools', 'data/bios-ui.json')
+                       if os.path.exists(f'{ROOT}/{p}')])
+    if git('diff', '--cached', '--quiet')[0]:
+        last = json.loads((journal(1) or ['{}'])[0])
+        rc, out = git('commit', '-m', f'campanha: {last.get("tipo", "dados")} {last.get("label", "")} {last.get("status", "")}'.strip())
+        if rc: die(out)
+    for c in (('pull', '--rebase', '--quiet'), ('push', '--quiet')):
+        rc, out = git(*c)
+        if rc: die(f'git {c[0]}: {out[-400:]}', 7)
+    print('publicado', git('rev-parse', '--short', 'HEAD')[1])
+
+
+def usb(a):
+    if a.acao == 'ls':
+        return print(json.dumps(host('usb-list'), indent=1, ensure_ascii=False))
+    L = check_label(a.label or die('usb pull LABEL')); r = ssh(CFG['HOST'], 'usb-pull', 300, binario=True)
+    if r.stdout[:1] == b'{':
+        die(f'host recusou: {json.loads(r.stdout).get("erro")}', 3)
+    d = f'{RUNS}/{L}/usb'; os.makedirs(d, exist_ok=True); n = 0
+    with tarfile.open(fileobj=io.BytesIO(r.stdout)) as t:
+        for m in t.getmembers():
+            if m.isfile() and not m.name.startswith('/') and '..' not in m.name.split('/'):
+                dst = os.path.join(d, m.name); os.makedirs(os.path.dirname(dst), exist_ok=True)
+                open(dst, 'wb').write(t.extractfile(m).read()); n += 1
+    log('usb', label=L, arquivos=n); print(f'{n} arquivo(s) em runs/{L}/usb/')
+
+
+def journal(n):
+    p = RUNS + '/journal.jsonl'
+    return open(p).read().splitlines()[-n:] if os.path.exists(p) else []
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter); s = p.add_subparsers(dest='c', required=True)
+    for c in ('doctor', 'status', 'rank', 'poweroff', 'sync'): s.add_parser(c)
+    for c in ('reboot-bios', 'reboot-os'): s.add_parser(c).add_argument('--memtest', action='store_true')
+    s.add_parser('campaign').add_argument('acao', choices=['begin', 'end']); s.add_parser('scrub')
+    x = s.add_parser('propose'); x.add_argument('label'); x.add_argument('--base', required=True); x.add_argument('--set', action='append', required=True)
+    x.add_argument('--why', required=True); x.add_argument('--conjunto', action='store_true', help=argparse.SUPPRESS)
+    x = s.add_parser('wait-up'); x.add_argument('--timeout', type=int, default=900); x.add_argument('--novo-boot', action='store_true')
+    for c in ('snapshot', 'verify'): s.add_parser(c).add_argument('label')
+    x = s.add_parser('run'); x.add_argument('perfil', choices=ORDER); x.add_argument('label'); x.add_argument('--repetir', action='store_true')
+    x.add_argument('--mem-gb', type=int, default=100); x.add_argument('--scale', type=float, default=1, help=argparse.SUPPRESS); x.add_argument('--sem-prep', action='store_true', help=argparse.SUPPRESS)
+    b = s.add_parser('bios').add_subparsers(dest='b', required=True); x = b.add_parser('show'); x.add_argument('regex'); x.add_argument('label', nargs='?')
+    x = b.add_parser('diff'); x.add_argument('a'); x.add_argument('b_')
+    x = s.add_parser('compare'); x.add_argument('label'); x.add_argument('ref', nargs='?')
+    s.add_parser('note').add_argument('texto'); s.add_parser('journal').add_argument('n', nargs='?', type=int, default=20)
+    s.add_parser('caminho'); s.add_parser('aprender'); x = s.add_parser('usb'); x.add_argument('acao', choices=['ls', 'pull']); x.add_argument('label', nargs='?')
+    a = p.parse_args()
+    if a.c == 'doctor':
+        t = host('telemetry'); r = ssh(CFG['CT'], 'ls /opt/bench/bin/run_bench.py /opt/bench/yc/y-cruncher && which stress-ng stressapptest')
+        print('host ok: BIOS', t['bios'], '| RAM', t['ram_mts'], '| campanha', t['campanha'], '| VMs ligadas', t['vms_ligadas'])
+        print('mapa da BIOS:', 'ok' if os.path.exists(f'{DATA}/map-{t["bios"]}.json') else 'VERSAO SEM MAPA - parar')
+        print('CT', 'ok' if r.returncode == 0 else 'INCOMPLETO: ' + r.stdout + r.stderr); print('saude:', health(t) or 'ok')
+    elif a.c == 'status':
+        print(json.dumps(host('telemetry'), indent=1, ensure_ascii=False)); print('\n'.join(journal(3)))
+    elif a.c == 'campaign': j = host('campaign-' + a.acao); log('campanha', acao=a.acao); print(j)
+    elif a.c in ('reboot-bios', 'reboot-os', 'poweroff', 'scrub'):
+        v = a.c + (' --memtest' if getattr(a, 'memtest', False) else '')
+        b = host('telemetry')['boot_id'] if a.c != 'scrub' else None
+        print(host(v)); log('energia', verbo=v, boot_id_antes=b) if b else log('scrub', verbo=v)
+    elif a.c == 'propose': propose(a)
+    elif a.c == 'wait-up': wait_up(a.timeout, a.novo_boot)
+    elif a.c == 'snapshot': snapshot(a.label); log('snapshot', label=a.label); print('ok', f'{RUNS}/{a.label}')
+    elif a.c == 'verify': verify(a)
+    elif a.c == 'run': run(a)
+    elif a.c == 'bios' and a.b == 'diff':
+        d = bdiff(a.a, a.b_); [print(f'{x[0]}\t{x[1]}: {x[2]} -> {x[3]}') for x in d]; print(len(d), 'diferencas')
+    elif a.c == 'bios':
+        if not a.label: snapshot('_atual')
+        [print(f'{k[0]}@{k[1]}\t{v[0]} = {v[2]}') for k, v in sorted(decode(bios_dir(a.label or '_atual')).items()) if re.search(a.regex, v[0], re.I)]
+    elif a.c == 'compare': table(a.label, a.ref)
+    elif a.c == 'rank': rank()
+    elif a.c == 'sync': sync()
+    elif a.c == 'note': log('nota', texto=a.texto); print('ok')
+    elif a.c == 'journal': print('\n'.join(journal(a.n)))
+    elif a.c == 'caminho': print(f'CAMINHO.md atualizado ({caminho()} configuracao(oes) aprovada(s))')
+    elif a.c == 'usb': usb(a)
+    elif a.c == 'aprender': f = aprender(); print('skills instaladas:', ', '.join(f) or 'nenhuma', '(novas aparecem na proxima sessao)')
+
+
+try:
+    main()
+except Down as e:
+    die(f'sem contato: {e}', 6)

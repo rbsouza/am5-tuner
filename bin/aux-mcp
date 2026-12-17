@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+"""Ponte MCP (stdio) para os auxiliares. Uso: aux-mcp codex | aux-mcp agy. Expoe so 'consultar'.
+O isolamento e fixo aqui; quem chama nao escolhe:
+- codex: sandbox do proprio Codex (so leitura, sem rede local, sem ver chaves). A busca web roda no servidor da OpenAI.
+- agy: roda como o usuario 'aux' (sem acesso a /root) sobre uma copia do projeto sem chaves; shell e escrita negados.
+Modelos e limites em data/aux.json (so o humano ou o assistente-vm alteram)."""
+import json, os, re, shutil, subprocess, sys, tempfile, time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+BACK = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] in ('codex', 'agy') else sys.exit('uso: aux-mcp codex|agy')
+H = os.path.expanduser('~')
+NEGADO = [H + '/.ssh', H + '/.claude', H + '/.claude.json', H + '/.codex/auth.json', ROOT + '/keys', '/etc/one-kvm',
+          '/etc/shadow', '/home/aux']
+AUX_HOME, AUX_COPIA = '/home/aux', '/home/aux/pve'
+QUEM = {'codex': 'Codex (OpenAI)', 'agy': 'Gemini via Antigravity CLI (Google)'}[BACK]
+TOOL = {'name': 'consultar',
+        'description': f'Delega uma analise ao {QUEM}, outro modelo, sem o contexto desta conversa. Ele le os arquivos do projeto '
+                       '(runs/, data/, .claude/skills/, RELATORIO.md, CAMINHO.md) mas nao escreve, nao roda comandos, nao ve KVM nem PVE. '
+                       'Diga no pedido o objetivo, os arquivos a ler e o formato da resposta. profundo=true usa o modelo mais forte '
+                       'com raciocinio maximo (lento; gasta a cota DELE, nao a sua). web=true deixa pesquisar na internet. '
+                       'salvar_em grava a resposta inteira nesse arquivo (RELATORIO.md, runs/<label>/<nome>.md ou '
+                       'aprendizado/<nome>/<arquivo>.md) e devolve so o comeco. Resposta longa sem salvar_em tambem vira arquivo. '
+                       'A resposta e opiniao, nao autorizacao.',
+        'inputSchema': {'type': 'object', 'additionalProperties': False, 'required': ['pedido'],
+                        'properties': {'pedido': {'type': 'string', 'minLength': 1},
+                                       'profundo': {'type': 'boolean', 'default': False},
+                                       'web': {'type': 'boolean', 'default': False},
+                                       'salvar_em': {'type': 'string'}}},
+        'annotations': {'readOnlyHint': True}}
+
+
+def cfg(prof):
+    return json.load(open(ROOT + '/data/aux.json'))[BACK]['profundo' if prof else 'normal']
+
+
+def codex(pedido, prof, web):
+    c = cfg(prof)
+    fs = ','.join(['":root"="read"'] + [f'{json.dumps(p)}="deny"' for p in NEGADO if os.path.exists(p)])
+    cmd = ['codex', 'exec', '--ephemeral', '--color', 'never', '-C', ROOT,
+           '-c', 'default_permissions="am5"', '-c', 'permissions.am5.filesystem={' + fs + '}',
+           '-c', 'permissions.am5.network={enabled=false}', '-c', f'web_search="{"live" if web else "disabled"}"']
+    cmd += (['-m', c['modelo']] if c['modelo'] else []) + (['-c', f'model_reasoning_effort="{c["esforco"]}"'] if c['esforco'] else [])
+    with tempfile.TemporaryDirectory() as d:
+        r = subprocess.run(cmd + ['-o', d + '/r', '-'], input=pedido, capture_output=True, text=True, timeout=c['limite_s'])
+        txt = open(d + '/r').read().strip() if os.path.exists(d + '/r') else ''
+    if r.returncode or not txt:
+        raise RuntimeError(f'rc={r.returncode} {(r.stderr or r.stdout)[-600:]}')
+    return txt
+
+
+def copia():
+    """Copia do projeto sem chaves, git e capturas temporarias, legivel pelo usuario aux."""
+    shutil.rmtree(AUX_COPIA, ignore_errors=True)
+    shutil.copytree(ROOT, AUX_COPIA, ignore=shutil.ignore_patterns('.git', 'keys', '_atual', '__pycache__', '.mcp.json',
+                                                                   'settings.local.json'))
+    for d, ds, fs in os.walk(AUX_COPIA):
+        for x in [d] + [os.path.join(d, f) for f in fs]:
+            shutil.chown(x, 'aux', 'aux')
+
+
+def agy(pedido, prof, web):
+    c = cfg(prof); copia()
+    s = {'permissions': {'deny': ['command(*)', 'write_file(*)', 'edit_file(*)'], 'allow': ['read_url(*)'] if web else []}}
+    cmd = ['runuser', '-u', 'aux', '--', 'env', '-i', f'HOME={AUX_HOME}', 'USER=aux', 'TZ=UTC', 'LANG=C.UTF-8',
+           f'PATH={AUX_HOME}/.local/bin:/usr/bin:/bin', 'GEMINI_FORCE_FILE_STORAGE=true', 'AGY_CLI_DISABLE_AUTO_UPDATE=true',
+           'agy', '-p', pedido, '--output-format', 'json', '--print-timeout', f'{c["limite_s"]}s', '--settings', json.dumps(s)]
+    cmd += (['--model', c['modelo']] if c['modelo'] else []) + (['--effort', c['esforco']] if c['esforco'] else [])
+    r = subprocess.run(cmd, cwd=AUX_COPIA, capture_output=True, text=True, timeout=c['limite_s'] + 60, stdin=subprocess.DEVNULL)
+    try:
+        j = json.loads(r.stdout)
+    except ValueError:
+        raise RuntimeError(f'rc={r.returncode} {(r.stderr or r.stdout)[-600:]}')
+    if j.get('status') != 'SUCCESS' or not (j.get('response') or '').strip():
+        raise RuntimeError(f'{j.get("status")} {j.get("error") or ""} {r.stderr[-300:]}')
+    aviso = [l for l in r.stderr.splitlines() if 'denied' in l.lower() or 'negad' in l.lower()]
+    return j['response'].strip() + (('\n\n[acoes negadas ao agy: ' + '; '.join(aviso[-3:]) + ']') if aviso else '')
+
+
+SALVAVEL = re.compile(r'(RELATORIO\.md|runs/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+\.md|aprendizado/[a-z0-9][a-z0-9-]*/[A-Za-z0-9._-]+\.md)')
+LONGA, INICIO = 4000, 25         # acima disso a resposta vai para arquivo e volta so o comeco (economiza a cota do Claude)
+
+
+def gravar(rel, txt):
+    p = os.path.join(ROOT, rel); os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p + '.tmp', 'w') as f:
+        f.write(txt.rstrip() + '\n')
+    os.replace(p + '.tmp', p)
+    ls = txt.splitlines()
+    return f'[{BACK}: resposta inteira em {rel}, {len(ls)} linhas. Leia o arquivo so se o comeco nao bastar.]\n' + '\n'.join(ls[:INICIO])
+
+
+def consultar(a):
+    pedido, dest = a.get('pedido'), a.get('salvar_em')
+    if not isinstance(pedido, str) or not pedido.strip():
+        return 'use consultar com "pedido" (texto)', True
+    if dest is not None and not (isinstance(dest, str) and SALVAVEL.fullmatch(dest) and '..' not in dest):
+        return 'salvar_em aceita so RELATORIO.md, runs/<label>/<nome>.md ou aprendizado/<nome>/<arquivo>.md', True
+    try:
+        txt = (codex if BACK == 'codex' else agy)(pedido, bool(a.get('profundo')), bool(a.get('web')))
+        if dest:
+            return gravar(dest, txt), False
+        if len(txt) > LONGA:
+            return gravar(f'runs/_atual/aux/{time.strftime("%Y%m%d-%H%M%S")}-{BACK}.md', txt), False
+        return txt, False
+    except FileNotFoundError:
+        return f'{BACK} nao instalado; siga sem ele', True
+    except subprocess.TimeoutExpired:
+        return f'{BACK} passou do tempo limite; siga sem ele ou tente sem profundo', True
+    except Exception as e:
+        return f'{BACK} falhou; siga sem ele. {e}'[:900], True
+
+
+def responder(m):
+    k, p = m.get('method'), m.get('params') or {}
+    if k == 'initialize':
+        return {'protocolVersion': p.get('protocolVersion', '2025-06-18'), 'capabilities': {'tools': {}},
+                'serverInfo': {'name': BACK, 'version': '2'}}
+    if k == 'ping':
+        return {}
+    if k == 'tools/list':
+        return {'tools': [TOOL]}
+    if k == 'tools/call':
+        t, e = consultar(p.get('arguments') or {}) if p.get('name') == 'consultar' else ('ferramenta desconhecida', True)
+        return {'content': [{'type': 'text', 'text': t}], 'isError': e}
+
+
+for linha in sys.stdin:
+    try:
+        m = json.loads(linha)
+    except ValueError:
+        continue
+    if not isinstance(m, dict) or 'id' not in m or 'method' not in m:
+        continue
+    r = responder(m)
+    s = {'result': r} if r is not None else {'error': {'code': -32601, 'message': 'metodo nao suportado'}}
+    print(json.dumps({'jsonrpc': '2.0', 'id': m['id'], **s}, ensure_ascii=False), flush=True)

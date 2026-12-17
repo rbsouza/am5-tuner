@@ -1,0 +1,5 @@
+keys/
+runs/_atual/
+__pycache__/
+.mcp.json
+.claude/settings.local.json

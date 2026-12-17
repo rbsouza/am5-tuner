@@ -1,0 +1,416 @@
+{
+ "_": "Calibracao do tools/bios.py para a tela deste host. O testador pode e deve ajustar na primeira visita a BIOS. Tempos em ms, exceto *_s. Teclas: f7, ctrl+f, down*5, wait:800, texto:XYZ, VALOR (= valor formatado).",
+ "jpeg_qualidade": 92,
+ "hold_ms": 100,
+ "espera_tecla_ms": 350,
+ "espera_tela_ms": 900,
+ "ocr_escala": 1.5,
+ "ocr_psm": 11,
+ "ocr_conf_min": 35,
+ "gap_coluna": 2.5,
+ "sel_delta": 40,
+ "area_itens": [
+  0.0,
+  0.0,
+  1.0,
+  1.0
+ ],
+ "valor_x_min": 0.45,
+ "nome_similaridade": 0.88,
+ "max_passos": 25,
+ "esperar_intervalo_s": 8,
+ "memtest_intervalo_s": 30,
+ "memtest_falha": "Failing Address|\\bFAIL(ED)?\\b",
+ "tipos": {
+  "memtest": "memtest86|Memtest86\\+|\\bPass\\b.*\\bErrors?\\b",
+  "panic": "Kernel panic|Call Trace|end Kernel panic",
+  "grub": "GNU GRUB|Memory test \\(memtest|Proxmox VE GNU/Linux",
+  "bios": "CLICK BIOS|Click BIOS|EZ Mode|Advanced\\s*\\(F7\\)|Overclocking|M-FLASH|OC PROFILE|Hardware Monitor|Game Boost|EZ Config|BIOS Ver\\.|Help \\(F1\\)|Save configuration and exit|Discard Changes and Exit|results found|haven.?t searched|Invalid Input",
+  "post": "Press DEL|DEL\\s*:|Setup Menu|F11.*Boot Menu|Entering SETUP",
+  "pve": "login:|Proxmox Virtual Environment|Welcome to the Proxmox|^\\[?\\s*\\d+[ .]\\d{6}\\.?\\s"
+ },
+ "busca": {
+  "abrir": [
+   "ctrl+f"
+  ],
+  "limpar": [
+   "backspace*40"
+  ],
+  "confirmar": [
+   "enter"
+  ],
+  "ir_resultados": [
+   "down"
+  ]
+ },
+ "numero": {
+  "teclas": [
+   "VALOR",
+   "enter"
+  ],
+  "auto": null,
+  "tensao_formato": "{v:.3f}",
+  "em_volts": "^(CPU NB/SoC Voltage|DRAM Voltage|DRAM VDDQ Voltage|CPU VDDIO Voltage|DRAM VPP Voltage)$"
+ },
+ "lista": {
+  "abrir": [
+   "enter"
+  ],
+  "fechar": [
+   "enter"
+  ]
+ },
+ "f10": {
+  "abrir": [
+   "f10"
+  ],
+  "nao": [
+   "esc"
+  ],
+  "area_lista": [
+   0.244,
+   0.318,
+   0.758,
+   0.669
+  ],
+  "psm": 6,
+  "escala": 2.0,
+  "rolar": [
+   "down*4"
+  ],
+  "max_paginas": 10,
+  "_proibidos": "regex sobre o NOME da linha do diff (nunca sobre o valor). Qualquer um que aparecer como mudanca => PROIBIDO. Plano 0a: F6 liga Secure Boot; liberar com 'revisar --permitir \"Secure\\s*Boot\"'.",
+  "proibidos": [
+   "Secure\\s*Boot",
+   "\\bf?TPM\\b",
+   "\\bBoot\\b",
+   "\\bRAID\\b",
+   "\\bSATA\\b",
+   "\\bNVMe\\b",
+   "Passw",
+   "\\bLN2\\b",
+   "\\bVPP\\b",
+   "Secure\\s*Erase",
+   "\\bSecurity\\b"
+  ]
+ },
+ "notas": [
+  "2026-12-10 1a visita: BIOS abre em EZ Mode (F7 = Advanced); OCR le o logo como 'msi | BIOS x<', entao tipos.bios ganhou Game Boost|EZ Config|BIOS Ver.|Help (F1).",
+  "Nada aqui foi calibrado na BIOS real ainda (2026-12-10): a primeira visita deve conferir cada passo com uma captura e corrigir este arquivo.",
+  "2026-12-12 Esc: na pagina principal abre 'Discard Changes and Exit' com foco inicial em Ok (= descartar tudo); nunca Enter nesse modal: left, confirmar Cancel por captura, enter. tools/bios.py so manda esc em bios_busca/bios_popup/bios_modal_f10.",
+  "2026-12-12 Observado: apos setar um valor na pagina de busca, um Esc fecha a busca e outro Esc abre 'Discard Changes and Exit'.",
+  "2026-12-12 Ctrl+F so abre a busca se o foco NAO esta num campo numerico; texto digitado num campo numerico ja zerou o CPU NB/SoC Voltage para Auto. buscar() exige estado bios_busca antes de apagar/digitar.",
+  "2026-12-12 Na tela de busca, o painel de ajuda ocupa a ultima coluna e o valor do campo vai para 'meio' (_val); busca_recorte tenta separar as colunas por recorte (nao conferido).",
+  "2026-12-12 'tecla down enter' no mesmo lote falhou mais de uma vez: tecla() agora manda movimento e transicao (enter/esc/F*/ctrl+*) em chamadas separadas com a pausa de estabilizacao.",
+  "2026-12-12 F10: o diff mostra '[de]->[para]' (valores com unidade: '[32767 T]', '[1.2000 V]'); EXPO aparece como 'EXPO: [Disabled]->[Enabled]'; o SoC vira 2 linhas ('CPU NB/SoC Voltage: [Auto]->[Override Mode]' e 'Override CPU NB/SoC Voltage: [Auto]->[1.2000 V]'). Itens que ja estavam no alvo nao aparecem. Rolagem do diff com down*4 (a confirmar).",
+  "2026-12-12 Linhas ainda NAO calibradas: sel_rosa na pagina de itens, linha_sel (modo mapa), popup sem captura-base, saida de submenu, telas F9/F8."
+ ],
+ "bios_versao": "1.A93",
+ "sel_rosa": {
+  "_": "faixa rosa da linha selecionada (frações da tela). NAO CALIBRADO na pagina de itens: conferir com foto.",
+  "y_min": 0.15,
+  "w_min": 0.2,
+  "h_max": 0.12
+ },
+ "estados": {
+  "_": "regex sobre o texto OCR; estado_bios() testa nesta ordem: f10, discard, alerta, busca (o F10 e o Discard desenham por cima da busca). bios_popup so com captura-base (faixa rosa nova).",
+  "bios_modal_f10": "Save\\s+config\\w*\\s+and\\s+exit",
+  "bios_modal_discard": "Discard\\s+Changes\\s+and\\s+Exit",
+  "bios_modal_alerta": "Invalid\\s+Input\\s+Range|Input\\s+Range",
+  "bios_busca": "(?=.*\\bSearch\\b)(?=.*(results?\\s+found|haven.?t\\s+searched))"
+ },
+ "esc_seguro": [
+  "bios_busca",
+  "bios_popup",
+  "bios_modal_f10"
+ ],
+ "teclas_transicao": [
+  "enter",
+  "esc",
+  "tab",
+  "delete",
+  "f1",
+  "f2",
+  "f3",
+  "f4",
+  "f5",
+  "f6",
+  "f7",
+  "f8",
+  "f9",
+  "f10",
+  "f11",
+  "f12"
+ ],
+ "busca_recorte": {
+  "_": "na tela de busca: OCR em duas passadas (nome | valor), ajuda (direita) fica de fora. Fracoes da largura; valor 45%-70%. NAO conferido numa busca real: _val() continua como rede de seguranca.",
+  "ativo": true,
+  "colunas": [
+   [
+    0.02,
+    0.44
+   ],
+   [
+    0.44,
+    0.7
+   ]
+  ]
+ },
+ "aliases_f10": {
+  "_": "nome da proposta -> como o F10 mostra. 'nomes' substitui o nome (SoC: so a linha 'Override ...' recebe o valor); 'valores' = textos aceitos no [para]; 'acompanha' = linha companheira esperada (nao conta como extra). Visto em runs/s0-expo/f10.jpg.",
+  "AMD EXPO": {
+   "nomes": [
+    "EXPO",
+    "AMD EXPO"
+   ],
+   "valores": {
+    "Profile 1": [
+     "Enabled",
+     "Profile 1"
+    ],
+    "Disabled": [
+     "Disabled"
+    ]
+   }
+  },
+  "CPU NB/SoC Voltage": {
+   "nomes": [
+    "Override CPU NB/SoC Voltage"
+   ],
+   "acompanha": {
+    "CPU NB/SoC Voltage": "Override Mode"
+   }
+  },
+  "PCIe ARI Support": {
+   "nomes": [
+    "PCIe ARI Support"
+   ]
+  },
+  "PCIe ARI Enumeration": {
+   "nomes": [
+    "PCIe ARI Enumeration"
+   ]
+  }
+ },
+ "mapa": {
+  "1.A93": {
+   "_": "Mapa de teclas da Click BIOS X 1.A93 (X870E EDGE TI). Contagens de down medidas A PARTIR DE Auto (ou do valor 'de'). Valor null/ausente = NAO CALIBRADO: o modo mapa recusa. Rota ausente = recusa antes de tocar no KVM. Itens de plataforma (IOMMU, SR-IOV, ARI, Restore after AC, Power Supply Idle) ainda NAO tem rota.",
+   "status": "parcial: contagens vieram do operador (11-12/12/2026); a leitura da linha com foco (sel_rosa + OCR do canal verde) nunca rodou na pagina real",
+   "entrar": {
+    "marca_pagina": "DRAM Speed|Memory Try It|High-Efficiency Mode|FCLK Frequency",
+    "foco_inicial": "System Status",
+    "mover": [
+     "down*2"
+    ],
+    "destino": "Overclocking",
+    "_": "menu esquerdo do Advanced: de System Status, down*2 e enter abre Overclocking (verificado pelo nome na faixa rosa antes do enter)"
+   },
+   "linhas": [
+    {
+     "nome": "EXPO"
+    },
+    {
+     "nome": "DRAM Speed"
+    },
+    {
+     "nome": "FCLK Frequency"
+    },
+    {
+     "nome": "UCLK DIV1 MODE"
+    },
+    {
+     "nome": "Fclk VDCI Mode Pref"
+    },
+    {
+     "nome": "Latency Killer"
+    },
+    {
+     "nome": "High-Efficiency Mode"
+    },
+    {
+     "nome": "Memory Timing Preset",
+     "se": "High-Efficiency Mode",
+     "quando": "Enabled"
+    },
+    {
+     "nome": "Memory Try It !",
+     "perigo": true
+    },
+    {
+     "nome": "Memory Context Restore"
+    },
+    {
+     "nome": "Advanced DRAM Configuration"
+    },
+    {
+     "nome": "DigitALL Power"
+    },
+    {
+     "nome": "CPU Core Voltage"
+    },
+    {
+     "nome": "CPU NB/SoC Voltage"
+    },
+    {
+     "nome": "Override CPU NB/SoC Voltage",
+     "se": "CPU NB/SoC Voltage",
+     "quando": "Override Mode"
+    },
+    {
+     "nome": "VDDG Voltage Control"
+    }
+   ],
+   "_linhas": "ordem de cima para baixo depois de EXPO, 1 down entre campos focaveis. 'Profile1: ...' abaixo de EXPO NAO e focavel (e aparece com EXPO Enabled, deslocando a pagina). HEM Enabled faz surgir 'Memory Timing Preset'; Override Mode faz surgir 'Override CPU NB/SoC Voltage'. Linhas ACIMA de EXPO: nao mapeadas.",
+   "submenus": {
+    "Advanced DRAM Configuration": {
+     "linha": "Advanced DRAM Configuration",
+     "downs_ate_primeiro": 7,
+     "linhas": [
+      {
+       "nome": "tRFC1"
+      },
+      {
+       "nome": "tRFC2"
+      },
+      {
+       "nome": "tRFCSB"
+      },
+      {
+       "nome": "tREFI"
+      }
+     ],
+     "_": "do topo, down*7 chega a tRFC1; depois tRFC2, tRFCSB, tREFI com 1 down entre eles; campos numericos: digitar N e enter. Demais linhas do submenu NAO mapeadas. Saida do submenu: nao calibrada (o F10 abre dali)."
+    }
+   },
+   "itens": {
+    "AMD EXPO": {
+     "linha": "EXPO",
+     "tipo": "lista",
+     "de": "Disabled",
+     "downs": {
+      "Profile 1": 1,
+      "Enabled": 1
+     },
+     "valor_tela": {
+      "Profile 1": [
+       "Enabled",
+       "Profile 1"
+      ],
+      "Enabled": [
+       "Enabled"
+      ]
+     }
+    },
+    "DRAM Speed": {
+     "linha": "DRAM Speed",
+     "tipo": "lista",
+     "de": "Auto",
+     "downs": {
+      "6200": 18,
+      "6600": 20
+     },
+     "_": "lista 4600..6600; so 6200 e 6600 medidos; outros valores NAO calibrados"
+    },
+    "FCLK Frequency": {
+     "linha": "FCLK Frequency",
+     "tipo": "lista",
+     "de": "Auto",
+     "downs": {
+      "2100": 48,
+      "2133": 49,
+      "2200": null
+     },
+     "_": "2200 NAO calibrado"
+    },
+    "UCLK DIV1 MODE": {
+     "linha": "UCLK DIV1 MODE",
+     "tipo": "lista",
+     "de": "Auto",
+     "downs": {
+      "UCLK=MEMCLK": 1
+     }
+    },
+    "High-Efficiency Mode": {
+     "linha": "High-Efficiency Mode",
+     "tipo": "lista",
+     "de": "Auto",
+     "downs": {
+      "Enabled": 1
+     },
+     "_": "revela a linha Memory Timing Preset"
+    },
+    "Memory Timing Preset": {
+     "linha": "Memory Timing Preset",
+     "tipo": "lista",
+     "de": "Auto",
+     "downs": {
+      "Tightest": 1,
+      "Tighter": 2,
+      "Balance": 3,
+      "Relax": 4
+     },
+     "_": "ordem Auto,Tightest,Tighter,Balance,Relax; so Balance=3 foi medido, os demais vem da ordem (hipotese)"
+    },
+    "CPU NB/SoC Voltage": {
+     "linha": "CPU NB/SoC Voltage",
+     "tipo": "composto",
+     "de": "Auto",
+     "modo": {
+      "nome": "Override Mode",
+      "downs": 2
+     },
+     "filho": "Override CPU NB/SoC Voltage",
+     "_": "modo Auto->Override Mode = down*2, depois campo numerico (digitar 1.250 e enter)"
+    },
+    "tRFC1": {
+     "linha": "tRFC1",
+     "tipo": "numero",
+     "submenu": "Advanced DRAM Configuration"
+    },
+    "tRFC2": {
+     "linha": "tRFC2",
+     "tipo": "numero",
+     "submenu": "Advanced DRAM Configuration"
+    },
+    "tRFCSB": {
+     "linha": "tRFCSB",
+     "tipo": "numero",
+     "submenu": "Advanced DRAM Configuration"
+    },
+    "tREFI": {
+     "linha": "tREFI",
+     "tipo": "numero",
+     "submenu": "Advanced DRAM Configuration"
+    }
+   },
+   "ordem_aplicacao": [
+    "AMD EXPO",
+    "DRAM Speed",
+    "FCLK Frequency",
+    "UCLK DIV1 MODE",
+    "High-Efficiency Mode",
+    "Memory Timing Preset",
+    "CPU NB/SoC Voltage",
+    "tRFC1",
+    "tRFC2",
+    "tRFCSB",
+    "tREFI"
+   ]
+  }
+ },
+ "perfil_oc": {
+  "_": "F9 salva / F8 carrega perfil OC (slot interno ou pendrive FAT32). NAO CALIBRADO: nenhuma tela de F9/F8 desta BIOS foi vista; cada passo manda 1 tecla, devolve foto e para. am5-hostctl monta o pendrive so leitura (sem usb push): salvar pela BIOS (F9) e puxar com ./bin/am5 usb pull LABEL.",
+  "nao_calibrado": true,
+  "salvar": {
+   "tecla": "f9",
+   "depois_de_abrir": "Olhe a foto: escolha slot interno e/ou pendrive FAT32 com 'tecla down*N' (so movimento) e foto; leia o nome atual do slot antes de sobrescrever; depois --passo nome --confirmo e --passo confirmar --confirmo, sempre com foto entre eles. Depois: ./bin/am5 usb pull LABEL.",
+   "depois_de_confirmar": "Foto devolvida: confira o resultado; nada alem do Enter foi enviado."
+  },
+  "carregar": {
+   "tecla": "f8",
+   "depois_de_abrir": "Olhe a foto: ache o perfil pelo nome com 'tecla down*N' e foto; --passo confirmar --confirmo; depois confira FCLK, velocidade, SoC, tREFI e plataforma com 'revisar LABEL' (F10) antes de confirmar.",
+   "depois_de_confirmar": "Foto devolvida: confira o resultado; nada alem do Enter foi enviado."
+  },
+  "depois_de_confirmar": "Foto devolvida: confira o resultado; nada alem do Enter foi enviado."
+ }
+}
