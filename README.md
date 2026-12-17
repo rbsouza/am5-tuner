@@ -27,6 +27,42 @@ Como o agente trabalha e onde ele errou: [docs/METODO.md](docs/METODO.md).
 > dar boot e corromper dados em silêncio. As tensões estão acima da especificação de fábrica. Use o método, meça
 > a sua máquina e tenha backup. Sem garantia de qualquer tipo.
 
+## Como as máquinas se ligam
+
+```mermaid
+flowchart LR
+    subgraph OPI["Orange Pi 5 (máquina externa)"]
+        CC["Claude Code<br/>+ OCR local"]
+        KVM["One-KVM"]
+        CC -- "MCP / tools/bios.py" --> KVM
+    end
+
+    CAP["Capturador HDMI→USB<br/>(MacroSilicon)"]
+    PVE["Host Proxmox<br/>9950X3D · MSI X870E"]
+    HA["Home Assistant"]
+    PLUG["Tomada inteligente"]
+
+    PVE -- "HDMI (saída da placa-mãe)" --> CAP
+    CAP -- "USB: vídeo" --> KVM
+    KVM -- "USB OTG: teclado, mouse<br/>e mídia virtual" --> PVE
+    CC <-- "rede: SSH (bin/am5)" --> PVE
+    CC -- "rede: API REST (tools/tomada.py)" --> HA
+    HA --> PLUG
+    PLUG -- "energia 127/220 V" --> PVE
+```
+
+| Ligação | Para quê |
+|---|---|
+| HDMI → capturador → USB do Orange Pi | ver POST, BIOS, GRUB e Memtest |
+| USB OTG do Orange Pi → USB do host | digitar na BIOS e montar mídia virtual |
+| Rede (SSH) | medir e testar com o sistema no ar |
+| Tomada inteligente | cortar a energia quando o POST trava |
+
+- A saída de vídeo do host precisa ser a da placa-mãe (`Initiate Graphic Adapter` = `IGD`); senão a imagem sai pela GPU.
+- Os pinos ATX **não** estão ligados: o agente não aperta o botão liga/desliga. Com "restaurar após queda de energia"
+  em `Power On` na BIOS, o ciclo da tomada religa o host.
+- Clear CMOS continua sendo manual.
+
 ## Peças
 
 | Pasta | Conteúdo |
